@@ -487,110 +487,89 @@ int should_process_as_fex(const char *pathname)
     return (ext && strcmp(ext, ".fex") == 0);
 }
 
-/* Create a temporary file containing the generated C code for a FEX file */
+size_t read_bytes_from_buffer(fex_file_entry_t *entry, unsigned char *buffer, size_t size);
+
+/* Create a temporary file containing the generated C code for a FEX file.
+ * The content comes from read_bytes_from_buffer(), the same code that serves
+ * read()/fread() on files opened with open()/fopen(), so openat() returns
+ * exactly the same bytes and size. */
 int create_fex_temp_file(const char *fex_path)
 {
     if (!fex_path) {
         return -1;
     }
 
-    /* Read the FEX file content */
-    FILE *fex_file = orig_fopen(fex_path, "rb");
-    if (!fex_file) {
+    struct stat st;
+    if (orig_stat(fex_path, &st) != 0) {
+        fex_log("Failed to stat FEX file: %s\n", fex_path);
+        return -1;
+    }
+
+    /* A short-lived tracking entry, never added to the tracked list */
+    fex_file_entry_t entry;
+    memset(&entry, 0, sizeof(entry));
+    entry.fd                = -1;
+    entry.original_filename = strdup(fex_path);
+    entry.original_size     = st.st_size;
+    entry.current_block     = -1;
+    if (!entry.original_filename) {
+        return -1;
+    }
+
+    int temp_fd = -1;
+    if (generate_fex_code_data(fex_path, st.st_size, &entry.header_string, &entry.footer_string,
+                               &entry.simulated_size, &entry.header_len, &entry.data_len,
+                               &entry.footer_start) != 0) {
+        goto out;
+    }
+
+    initialize_fex_buffer(&entry);
+    if (!entry.buffer || !entry.original_fp) {
         fex_log("Failed to open FEX file: %s\n", fex_path);
-        return -1;
+        goto out;
     }
 
-    /* Get file size */
-    if (orig_fseek(fex_file, 0, SEEK_END) != 0) {
-        orig_fclose(fex_file);
-        return -1;
-    }
-    long file_size = orig_ftell(fex_file);
-    if (file_size < 0) {
-        orig_fclose(fex_file);
-        return -1;
-    }
-    orig_rewind(fex_file);
-
-    /* Allocate buffer for file content */
-    unsigned char *buffer = malloc(file_size);
-    if (!buffer) {
-        orig_fclose(fex_file);
-        return -1;
-    }
-
-    /* Read file content */
-    size_t bytes_read = orig_fread(buffer, 1, file_size, fex_file);
-    orig_fclose(fex_file);
-
-    if (bytes_read != (size_t)file_size) {
-        free(buffer);
-        return -1;
-    }
-
-    /* Generate C code content */
-    char *var_name = generate_c_variable_name(fex_path);
-    if (!var_name) {
-        free(buffer);
-        return -1;
-    }
-
-    /* Create temporary file */
     char temp_template[] = "/tmp/fex_XXXXXX";
-    int  temp_fd         = mkstemp(temp_template);
-    if (temp_fd == -1) {
-        free(buffer);
-        free(var_name);
-        return -1;
+    int  write_fd        = mkstemp(temp_template);
+    if (write_fd == -1) {
+        goto out;
     }
 
-    /* Generate and write C code */
-    FILE *temp_file = fdopen(temp_fd, "w");
-    if (!temp_file) {
-        close(temp_fd);
-        unlink(temp_template);
-        free(buffer);
-        free(var_name);
-        return -1;
-    }
-
-    /* Write header */
-    fprintf(temp_file, "unsigned char %s[] = {", var_name);
-
-    /* Write hex data */
-    if (simple_override) {
-        /* Simple mode: replace all bytes with '!' character */
-        for (size_t i = 0; i < bytes_read; i++) {
-            if (i > 0)
-                fprintf(temp_file, " ");
-            fprintf(temp_file, "'!',");
+    /* Stream the generated content into the temporary file */
+    unsigned char chunk[8192];
+    bool          ok = true;
+    while (entry.simulated_position < entry.simulated_size) {
+        size_t n = read_bytes_from_buffer(&entry, chunk, sizeof(chunk));
+        if (n == 0) {
+            break;
         }
-    } else {
-        /* Normal mode: convert bytes to hex */
-        for (size_t i = 0; i < bytes_read; i++) {
-            if (i > 0)
-                fprintf(temp_file, " ");
-            fprintf(temp_file, "%s", hex_table[buffer[i] & 255]);
+        for (size_t written = 0; written < n;) {
+            ssize_t w = write(write_fd, chunk + written, n - written);
+            if (w < 0) {
+                if (errno == EINTR)
+                    continue;
+                ok = false;
+                break;
+            }
+            written += (size_t)w;
+        }
+        if (!ok) {
+            break;
         }
     }
 
-    /* Write footer */
-    fprintf(temp_file, "};\nunsigned long %s_SIZE = %zu;\n", var_name, bytes_read);
-
-    fflush(temp_file);
-    fclose(temp_file);
-
-    /* Reopen as read-only file descriptor */
-    close(temp_fd);
-    temp_fd = orig_open(temp_template, O_RDONLY);
-
-    /* Remove the temporary file (it stays accessible via fd until closed) */
+    if (ok) {
+        /* Reopen read-only; the file stays accessible through the fd after unlink */
+        temp_fd = orig_open(temp_template, O_RDONLY);
+    }
+    orig_close(write_fd);
     unlink(temp_template);
 
-    free(buffer);
-    free(var_name);
-
+out:
+    free_fex_buffer(&entry);
+    free(entry.original_filename);
+    free(entry.header_string);
+    free(entry.footer_string);
     return temp_fd;
 }
 

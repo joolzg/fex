@@ -49,3 +49,14 @@ add_test(NAME test_fclose_fd_reuse COMMAND test_fclose_fd_reuse ${CMAKE_SOURCE_D
 set_tests_properties(test_fclose_fd_reuse PROPERTIES
     ENVIRONMENT "LD_PRELOAD=${FEX_TEST_PRELOAD}"
 )
+
+# Regression test: openat() on a .fex file must return the same bytes and size
+# as open()
+add_executable(test_openat_matches_open test_openat_matches_open.c)
+# Build without _FORTIFY_SOURCE: it turns read() into __read_chk(), which libfex
+# does not intercept yet, so the test would read raw bytes instead of .fex content
+target_compile_options(test_openat_matches_open PRIVATE -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0)
+add_test(NAME test_openat_matches_open COMMAND test_openat_matches_open)
+set_tests_properties(test_openat_matches_open PROPERTIES
+    ENVIRONMENT "LD_PRELOAD=${FEX_TEST_PRELOAD}"
+)
