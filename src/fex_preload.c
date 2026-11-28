@@ -302,6 +302,16 @@ void fex_log(const char *format, ...)
     va_end(args);
 }
 
+/* Status output for FEX_SHOW_STATUS: always printed, unlike fex_log() */
+static void fex_status_print(const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    fprintf(stderr, "[FEX] ");
+    vfprintf(stderr, format, args);
+    va_end(args);
+}
+
 /* Get configurable block size from environment variable */
 size_t get_fex_block_size(void)
 {
@@ -1065,29 +1075,29 @@ void print_fex_files_status(void)
 {
     pthread_mutex_lock(&fex_files_mutex);
 
-    fex_log("=== Currently tracked .fex files ===\n");
+    fex_status_print("=== Currently tracked .fex files ===\n");
     fex_file_entry_t *current = fex_files_head;
     int               count   = 0;
 
     while (current) {
-        fex_log("  [%d] %s (fd=%d, fp=%p, original_size=%ld, simulated_size=%ld)\n", ++count,
-                current->original_filename, current->fd, current->fp, current->original_size,
-                current->simulated_size);
-        fex_log("      Buffer: %p (block_size=%zu, current_block=%ld)\n", current->buffer,
-                current->block_size, current->current_block);
+        fex_status_print("  [%d] %s (fd=%d, fp=%p, original_size=%ld, simulated_size=%ld)\n",
+                         ++count, current->original_filename, current->fd, current->fp,
+                         current->original_size, current->simulated_size);
+        fex_status_print("      Buffer: %p (block_size=%zu, current_block=%ld)\n", current->buffer,
+                         current->block_size, current->current_block);
         if (current->header_string) {
-            fex_log("      Header: %s\n", current->header_string);
+            fex_status_print("      Header: %s\n", current->header_string);
         }
         if (current->footer_string) {
-            fex_log("      Footer: %s\n", current->footer_string);
+            fex_status_print("      Footer: %s\n", current->footer_string);
         }
         current = current->next;
     }
 
     if (count == 0) {
-        fex_log("  No .fex files currently tracked\n");
+        fex_status_print("  No .fex files currently tracked\n");
     }
-    fex_log("=== End of .fex files status ===\n");
+    fex_status_print("=== End of .fex files status ===\n");
 
     pthread_mutex_unlock(&fex_files_mutex);
 }
