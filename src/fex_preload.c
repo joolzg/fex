@@ -1739,6 +1739,39 @@ char *fgets(char *s, int size, FILE *stream)
     return result;
 }
 
+/* ========== _FORTIFY_SOURCE VARIANTS ==========
+ * With _FORTIFY_SOURCE (on by default in optimized builds on many distros) the
+ * compiler turns read(), fread() and fgets() calls into these checked variants
+ * when it can't prove the destination buffer is large enough. Without hooks,
+ * such programs would bypass libfex and see the raw file bytes. Each wrapper
+ * performs glibc's buffer-size check, aborting via __chk_fail() on overflow,
+ * then goes through the normal hook. */
+
+extern void __chk_fail(void) __attribute__((noreturn));
+
+ssize_t __read_chk(int fd, void *buf, size_t nbytes, size_t buflen)
+{
+    if (nbytes > buflen)
+        __chk_fail();
+    return read(fd, buf, nbytes);
+}
+
+size_t __fread_chk(void *__restrict ptr, size_t ptrlen, size_t size, size_t nmemb,
+                   FILE *__restrict stream)
+{
+    size_t bytes_requested;
+    if (__builtin_mul_overflow(size, nmemb, &bytes_requested) || bytes_requested > ptrlen)
+        __chk_fail();
+    return fread(ptr, size, nmemb, stream);
+}
+
+char *__fgets_chk(char *__restrict s, size_t size, int n, FILE *__restrict stream)
+{
+    if ((size_t)n > size)
+        __chk_fail();
+    return fgets(s, n, stream);
+}
+
 int getc(FILE *stream)
 {
     fex_init();
