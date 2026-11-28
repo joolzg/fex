@@ -1044,23 +1044,18 @@ void untrack_fex_file_fp(FILE *fp)
     while (*current) {
         fex_file_entry_t *entry = *current;
         if (entry->fp == fp) {
-            if (entry->fd >= 0) {
-                /* Underlying FD still references this entry (shared tracking); keep it.
-                 */
-                entry->fp = NULL;
-                fex_log("Detached FILE* from tracked .fex file: fp=%p, fd=%d, "
-                        "filename=%s\n",
-                        fp, entry->fd, entry->original_filename);
-            } else {
-                *current = entry->next;
-                fex_log("Untracking .fex file: fp=%p, filename=%s\n", entry->fp,
-                        entry->original_filename);
-                free_fex_buffer(entry);
-                free(entry->original_filename);
-                free(entry->header_string);
-                free(entry->footer_string);
-                free(entry);
-            }
+            /* fclose() also closes the stream's file descriptor, inside libc and
+             * without going through our close() hook. Drop the whole entry: keeping
+             * it would leak it and make a later file that reuses the same fd
+             * number read back as .fex content. */
+            *current = entry->next;
+            fex_log("Untracking .fex file: fp=%p, fd=%d, filename=%s\n", entry->fp, entry->fd,
+                    entry->original_filename);
+            free_fex_buffer(entry);
+            free(entry->original_filename);
+            free(entry->header_string);
+            free(entry->footer_string);
+            free(entry);
             break;
         } else {
             current = &(entry->next);
