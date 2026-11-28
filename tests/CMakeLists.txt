@@ -41,3 +41,11 @@ set_tests_properties(test_ascii_reader PROPERTIES
     ENVIRONMENT "LD_PRELOAD=${FEX_TEST_PRELOAD}"
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/tests
 )
+
+# Regression test: fclose() of a .fex file must stop tracking its fd, so a
+# regular file that reuses the fd number reads its real contents
+add_executable(test_fclose_fd_reuse test_fclose_fd_reuse.c)
+add_test(NAME test_fclose_fd_reuse COMMAND test_fclose_fd_reuse ${CMAKE_SOURCE_DIR}/tests/fixtures/test.fex)
+set_tests_properties(test_fclose_fd_reuse PROPERTIES
+    ENVIRONMENT "LD_PRELOAD=${FEX_TEST_PRELOAD}"
+)

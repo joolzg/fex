@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
@@ -226,21 +227,32 @@ static void remove_directory_fd_mapping(int fd)
     pthread_mutex_unlock(&directory_mappings_mutex);
 }
 
+/* Read a boolean environment variable. Unset, empty, "0", "false", "no" and
+ * "off" (any case) mean off; any other value means on. */
+static bool env_flag_enabled(const char *name)
+{
+    const char *value = getenv(name);
+    if (!value || *value == '\0')
+        return false;
+    return strcmp(value, "0") != 0 && strcasecmp(value, "false") != 0 &&
+           strcasecmp(value, "no") != 0 && strcasecmp(value, "off") != 0;
+}
+
 /* Initialization function (thread-safe wrapper installed below) */
 static void fex_init_impl(void)
 {
 
     /* Check if debug logging is enabled */
-    debug_enabled = getenv("FEX_DEBUG") != NULL;
+    debug_enabled = env_flag_enabled("FEX_DEBUG");
 
     /* Check if simple override is enabled */
-    simple_override = getenv("FEX_SIMPLE") != NULL;
+    simple_override = env_flag_enabled("FEX_SIMPLE");
     if (simple_override) {
         fex_log("Simple override mode enabled\n");
     }
 
     /* Check if status should be printed on exit */
-    if (getenv("FEX_SHOW_STATUS")) {
+    if (env_flag_enabled("FEX_SHOW_STATUS")) {
         atexit(print_fex_files_status);
     }
 
@@ -283,6 +295,16 @@ void fex_log(const char *format, ...)
     if (!debug_enabled)
         return;
 
+    va_list args;
+    va_start(args, format);
+    fprintf(stderr, "[FEX] ");
+    vfprintf(stderr, format, args);
+    va_end(args);
+}
+
+/* Status output for FEX_SHOW_STATUS: always printed, unlike fex_log() */
+static void fex_status_print(const char *format, ...)
+{
     va_list args;
     va_start(args, format);
     fprintf(stderr, "[FEX] ");
@@ -1022,23 +1044,18 @@ void untrack_fex_file_fp(FILE *fp)
     while (*current) {
         fex_file_entry_t *entry = *current;
         if (entry->fp == fp) {
-            if (entry->fd >= 0) {
-                /* Underlying FD still references this entry (shared tracking); keep it.
-                 */
-                entry->fp = NULL;
-                fex_log("Detached FILE* from tracked .fex file: fp=%p, fd=%d, "
-                        "filename=%s\n",
-                        fp, entry->fd, entry->original_filename);
-            } else {
-                *current = entry->next;
-                fex_log("Untracking .fex file: fp=%p, filename=%s\n", entry->fp,
-                        entry->original_filename);
-                free_fex_buffer(entry);
-                free(entry->original_filename);
-                free(entry->header_string);
-                free(entry->footer_string);
-                free(entry);
-            }
+            /* fclose() also closes the stream's file descriptor, inside libc and
+             * without going through our close() hook. Drop the whole entry: keeping
+             * it would leak it and make a later file that reuses the same fd
+             * number read back as .fex content. */
+            *current = entry->next;
+            fex_log("Untracking .fex file: fp=%p, fd=%d, filename=%s\n", entry->fp, entry->fd,
+                    entry->original_filename);
+            free_fex_buffer(entry);
+            free(entry->original_filename);
+            free(entry->header_string);
+            free(entry->footer_string);
+            free(entry);
             break;
         } else {
             current = &(entry->next);
@@ -1053,29 +1070,29 @@ void print_fex_files_status(void)
 {
     pthread_mutex_lock(&fex_files_mutex);
 
-    fex_log("=== Currently tracked .fex files ===\n");
+    fex_status_print("=== Currently tracked .fex files ===\n");
     fex_file_entry_t *current = fex_files_head;
     int               count   = 0;
 
     while (current) {
-        fex_log("  [%d] %s (fd=%d, fp=%p, original_size=%ld, simulated_size=%ld)\n", ++count,
-                current->original_filename, current->fd, current->fp, current->original_size,
-                current->simulated_size);
-        fex_log("      Buffer: %p (block_size=%zu, current_block=%ld)\n", current->buffer,
-                current->block_size, current->current_block);
+        fex_status_print("  [%d] %s (fd=%d, fp=%p, original_size=%ld, simulated_size=%ld)\n",
+                         ++count, current->original_filename, current->fd, current->fp,
+                         current->original_size, current->simulated_size);
+        fex_status_print("      Buffer: %p (block_size=%zu, current_block=%ld)\n", current->buffer,
+                         current->block_size, current->current_block);
         if (current->header_string) {
-            fex_log("      Header: %s\n", current->header_string);
+            fex_status_print("      Header: %s\n", current->header_string);
         }
         if (current->footer_string) {
-            fex_log("      Footer: %s\n", current->footer_string);
+            fex_status_print("      Footer: %s\n", current->footer_string);
         }
         current = current->next;
     }
 
     if (count == 0) {
-        fex_log("  No .fex files currently tracked\n");
+        fex_status_print("  No .fex files currently tracked\n");
     }
-    fex_log("=== End of .fex files status ===\n");
+    fex_status_print("=== End of .fex files status ===\n");
 
     pthread_mutex_unlock(&fex_files_mutex);
 }
