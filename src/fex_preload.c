@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
@@ -226,21 +227,32 @@ static void remove_directory_fd_mapping(int fd)
     pthread_mutex_unlock(&directory_mappings_mutex);
 }
 
+/* Read a boolean environment variable. Unset, empty, "0", "false", "no" and
+ * "off" (any case) mean off; any other value means on. */
+static bool env_flag_enabled(const char *name)
+{
+    const char *value = getenv(name);
+    if (!value || *value == '\0')
+        return false;
+    return strcmp(value, "0") != 0 && strcasecmp(value, "false") != 0 &&
+           strcasecmp(value, "no") != 0 && strcasecmp(value, "off") != 0;
+}
+
 /* Initialization function (thread-safe wrapper installed below) */
 static void fex_init_impl(void)
 {
 
     /* Check if debug logging is enabled */
-    debug_enabled = getenv("FEX_DEBUG") != NULL;
+    debug_enabled = env_flag_enabled("FEX_DEBUG");
 
     /* Check if simple override is enabled */
-    simple_override = getenv("FEX_SIMPLE") != NULL;
+    simple_override = env_flag_enabled("FEX_SIMPLE");
     if (simple_override) {
         fex_log("Simple override mode enabled\n");
     }
 
     /* Check if status should be printed on exit */
-    if (getenv("FEX_SHOW_STATUS")) {
+    if (env_flag_enabled("FEX_SHOW_STATUS")) {
         atexit(print_fex_files_status);
     }
 
