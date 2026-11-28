@@ -97,22 +97,19 @@ The intercepted functions are:
 - `fopen`, `fclose`, `fread`, `fgets`, `fgetc`, `getc`, `ungetc`, `fseek`, `ftell`, `rewind`, `fgetpos`, `fsetpos`, `feof`, `ferror`, `clearerr`, `fileno`
 - `stat`, `fstat`, `fstatat`
 - `open64`, `openat64`, `fopen64`, `lseek64`, `stat64`, `fstat64`, `fstatat64`, the large-file variants that Python, Rust programs and `_FILE_OFFSET_BITS=64` builds call
-- `copy_file_range`, which Fex emulates for `.fex` files by writing the generated code to the destination
+- `copy_file_range` and `splice`, which Fex emulates for `.fex` files by writing the generated code to the destination
+- `statx`
 - `__read_chk`, `__fread_chk`, `__fgets_chk`, the variants that optimized builds with `_FORTIFY_SOURCE` call
 
 ## Limitations
 
 Fex only works for programs that read files through the functions listed above. Programs that use other calls see the raw file:
 
-- **For files opened with `open()` or `fopen()`:** `pread`, `readv`, `mmap`, `sendfile`, `splice`, `fread_unlocked`, `fgets_unlocked` and `getc_unlocked`.
-- **For any `.fex` file:** `statx` and glibc's older `__xstat` functions, which report the original size instead of the generated one.
+- **For files opened with `open()` or `fopen()`:** `pread`, `readv`, `mmap`, `sendfile`, `fread_unlocked`, `fgets_unlocked` and `getc_unlocked`.
+- **For any `.fex` file:** glibc's older `__xstat` functions, which report the original size instead of the generated one.
 - **Raw system calls:** programs that make system calls directly, without going through glibc, bypass Fex entirely.
 
-So results vary by tool. GCC, `xxd`, GNU `cat` and `cp`, `wc`, and Python's file reading all see the generated code. Some don't:
-
-- **Python's `os.stat()`** reports the original size, because it uses `__xstat`.
-- **The Rust-based uutils `cat`,** the default on some newer distributions, copies with `splice` and sees the raw file.
-- **uutils `stat`** reports the original size, because it uses `statx`.
+So results vary by tool. GCC, `xxd`, `cat`, `cp`, `wc`, `stat` and Python's file reading all see the generated code, in both the GNU and the Rust-based uutils versions of those commands. One known exception: Python's `os.stat()` reports the original size, because it uses `__xstat`.
 
 Other limitations:
 
@@ -136,6 +133,8 @@ ctest --test-dir build --output-on-failure
 | `test_fortified_reads` | The `_chk` variants return generated code and still abort on overflow. |
 | `test_largefile_variants` | `open64`, `openat64`, `fopen64`, `lseek64` and the `stat64` family behave like the plain functions. |
 | `test_copy_file_range` | `copy_file_range` from a `.fex` file copies the generated code, following the offset rules. |
+| `test_splice` | `splice` from a `.fex` file moves the generated code through a pipe without blocking, and gives the kernel's errors. |
+| `test_statx` | `statx` reports the generated size by path and by descriptor. |
 
 CI runs these tests on every push and pull request twice: in a normal build, and in a build with AddressSanitizer and UndefinedBehaviorSanitizer, which check for memory errors and undefined behavior (`.github/workflows/`).
 

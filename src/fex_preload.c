@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
@@ -121,6 +122,12 @@ static orig_fstatat_t  orig_fstatat  = NULL;
 typedef ssize_t (*orig_copy_file_range_t)(int fd_in, off64_t *off_in, int fd_out, off64_t *off_out,
                                           size_t len, unsigned int flags);
 static orig_copy_file_range_t orig_copy_file_range = NULL;
+typedef ssize_t (*orig_splice_t)(int fd_in, off64_t *off_in, int fd_out, off64_t *off_out,
+                                 size_t len, unsigned int flags);
+static orig_splice_t orig_splice = NULL;
+typedef int (*orig_statx_t)(int dirfd, const char *pathname, int flags, unsigned int mask,
+                            struct statx *statxbuf);
+static orig_statx_t orig_statx = NULL;
 
 /* Debug logging flag */
 static int debug_enabled = 0;
@@ -287,6 +294,8 @@ static void fex_init_impl(void)
     orig_fstatat  = (orig_fstatat_t)dlsym(RTLD_NEXT, "fstatat");
 
     orig_copy_file_range = (orig_copy_file_range_t)dlsym(RTLD_NEXT, "copy_file_range");
+    orig_splice          = (orig_splice_t)dlsym(RTLD_NEXT, "splice");
+    orig_statx           = (orig_statx_t)dlsym(RTLD_NEXT, "statx");
 
     fex_log("FEX library initialized\n");
 }
@@ -2058,33 +2067,18 @@ int fstatat64(int dirfd, const char *pathname, struct stat64 *statbuf, int flags
 }
 #endif
 
-/* ========== copy_file_range ==========
- * Tools such as GNU cat and cp copy with copy_file_range(), which the kernel
- * does entirely, so the generated .fex content would never be seen. For a
- * tracked .fex source, copy the generated content with write()/pwrite()
- * instead, following the same offset rules as the real call: with off_in the
+/* ========== copy_file_range AND splice ==========
+ * These copy between file descriptors inside the kernel, so the generated .fex
+ * content would never be seen: GNU cat and cp use copy_file_range() when
+ * writing to a regular file, and uutils cat uses splice() through a pipe. For
+ * a tracked .fex source, copy the generated content with write()/pwrite()
+ * instead, following the same offset rules as the real calls: with off_in the
  * source's file position is left unchanged and *off_in is advanced. */
-ssize_t copy_file_range(int fd_in, off64_t *off_in, int fd_out, off64_t *off_out, size_t len,
-                        unsigned int flags)
+
+/* Copy up to len bytes of an entry's generated content to fd_out */
+static ssize_t fex_copy_generated(fex_file_entry_t *entry, off64_t *off_in, int fd_out,
+                                  off64_t *off_out, size_t len)
 {
-    fex_init();
-    fex_log("copy_file_range(%d, %p, %d, %p, %zu, %u)\n", fd_in, (void *)off_in, fd_out,
-            (void *)off_out, len, flags);
-
-    fex_file_entry_t *entry = find_fex_file_by_fd(fd_in);
-    if (!entry) {
-        if (!orig_copy_file_range) {
-            errno = ENOSYS;
-            return -1;
-        }
-        return orig_copy_file_range(fd_in, off_in, fd_out, off_out, len, flags);
-    }
-
-    if (flags != 0 || (off_in && *off_in < 0) || (off_out && *off_out < 0)) {
-        errno = EINVAL;
-        return -1;
-    }
-
     off_t saved_position = entry->simulated_position;
     if (off_in) {
         entry->simulated_position = *off_in;
@@ -2125,13 +2119,141 @@ ssize_t copy_file_range(int fd_in, off64_t *off_in, int fd_out, off64_t *off_out
         entry->simulated_position = saved_position;
     }
 
-    fex_log("copy_file_range() simulated copy of %zu bytes for .fex file %s\n", total,
-            entry->original_filename);
+    fex_log("Simulated copy of %zu bytes from .fex file %s to fd %d\n", total,
+            entry->original_filename, fd_out);
     if (total == 0 && saved_err != 0) {
         errno = saved_err;
         return -1;
     }
     return (ssize_t)total;
+}
+
+ssize_t copy_file_range(int fd_in, off64_t *off_in, int fd_out, off64_t *off_out, size_t len,
+                        unsigned int flags)
+{
+    fex_init();
+    fex_log("copy_file_range(%d, %p, %d, %p, %zu, %u)\n", fd_in, (void *)off_in, fd_out,
+            (void *)off_out, len, flags);
+
+    fex_file_entry_t *entry = find_fex_file_by_fd(fd_in);
+    if (!entry) {
+        if (!orig_copy_file_range) {
+            errno = ENOSYS;
+            return -1;
+        }
+        return orig_copy_file_range(fd_in, off_in, fd_out, off_out, len, flags);
+    }
+
+    if (flags != 0 || (off_in && *off_in < 0) || (off_out && *off_out < 0)) {
+        errno = EINVAL;
+        return -1;
+    }
+    return fex_copy_generated(entry, off_in, fd_out, off_out, len);
+}
+
+ssize_t splice(int fd_in, off64_t *off_in, int fd_out, off64_t *off_out, size_t len,
+               unsigned int flags)
+{
+    fex_init();
+    fex_log("splice(%d, %p, %d, %p, %zu, %u)\n", fd_in, (void *)off_in, fd_out, (void *)off_out,
+            len, flags);
+
+    fex_file_entry_t *entry = find_fex_file_by_fd(fd_in);
+    if (!entry) {
+        if (!orig_splice) {
+            errno = ENOSYS;
+            return -1;
+        }
+        return orig_splice(fd_in, off_in, fd_out, off_out, len, flags);
+    }
+
+    /* With a file as the source, the destination must be a pipe, and a pipe
+     * takes no offset: the same errors the kernel gives. */
+    struct stat out_st;
+    if (orig_fstat(fd_out, &out_st) != 0) {
+        return -1;
+    }
+    if (!S_ISFIFO(out_st.st_mode)) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (off_out) {
+        errno = ESPIPE;
+        return -1;
+    }
+    if (off_in && *off_in < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    /* Like the kernel, move no more than the pipe has room for. Callers often
+     * read the other end of the pipe themselves after splice() returns, so
+     * blocking on a full pipe here would deadlock them. The estimate is
+     * conservative: queued data may occupy partly used pages. */
+    long pipe_size = fcntl(fd_out, F_GETPIPE_SZ);
+    int  queued    = 0;
+    if (pipe_size > 0 && ioctl(fd_out, FIONREAD, &queued) == 0) {
+        long page = sysconf(_SC_PAGESIZE);
+        long used = queued > 0 ? ((queued + page - 1) / page + 1) * page : 0;
+        long room = pipe_size - used;
+        if (room < (long)PIPE_BUF)
+            room = PIPE_BUF; /* blocks if the pipe is full, as splice() would */
+        len = MIN(len, (size_t)room);
+    } else {
+        len = MIN(len, (size_t)PIPE_BUF);
+    }
+
+    return fex_copy_generated(entry, off_in, fd_out, NULL, len);
+}
+
+/* ========== statx ==========
+ * statx() reports sizes like stat(), so report the generated size for .fex
+ * files: by path, or by descriptor with AT_EMPTY_PATH. */
+int statx(int dirfd, const char *pathname, int flags, unsigned int mask, struct statx *statxbuf)
+{
+    fex_init();
+    fex_log("statx(%d, %s, %d, 0x%x, %p)\n", dirfd, pathname ? pathname : "(null)", flags, mask,
+            (void *)statxbuf);
+
+    if (!orig_statx) {
+        errno = ENOSYS;
+        return -1;
+    }
+    int result = orig_statx(dirfd, pathname, flags, mask, statxbuf);
+    if (result != 0 || !statxbuf || !(statxbuf->stx_mask & STATX_SIZE) ||
+        !S_ISREG(statxbuf->stx_mode)) {
+        return result;
+    }
+
+    off_t simulated_size = -1;
+    if ((flags & AT_EMPTY_PATH) && pathname && pathname[0] == '\0') {
+        /* By descriptor: a tracked .fex fd (openat() fds are real temp files
+         * that already have the right size) */
+        fex_file_entry_t *entry = find_fex_file_by_fd(dirfd);
+        if (entry) {
+            simulated_size = entry->simulated_size;
+        }
+    } else if (pathname && should_process_as_fex(pathname)) {
+        char *header_string = NULL, *footer_string = NULL;
+        off_t header_len = 0, data_len = 0, footer_start = 0;
+        if (generate_fex_code_data(pathname, (off_t)statxbuf->stx_size, &header_string,
+                                   &footer_string, &simulated_size, &header_len, &data_len,
+                                   &footer_start) != 0) {
+            simulated_size = -1;
+        }
+        free(header_string);
+        free(footer_string);
+    }
+
+    if (simulated_size > 0) {
+        statxbuf->stx_size = (uint64_t)simulated_size;
+        if (statxbuf->stx_mask & STATX_BLOCKS) {
+            /* st_blocks counts 512-byte units */
+            statxbuf->stx_blocks = ((uint64_t)simulated_size + 511) / 512;
+        }
+        fex_log("statx() reported simulated size %ld for .fex file\n", simulated_size);
+    }
+    return result;
 }
 /* ========== ADDITIONAL PUBLIC API (header compatibility) ========== */
 

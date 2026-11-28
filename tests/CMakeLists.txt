@@ -81,3 +81,19 @@ add_test(NAME test_copy_file_range COMMAND test_copy_file_range ${CMAKE_SOURCE_D
 set_tests_properties(test_copy_file_range PROPERTIES
     ENVIRONMENT "LD_PRELOAD=${FEX_TEST_PRELOAD}"
 )
+
+# Regression test: splice() from a .fex file moves the generated code, and never
+# blocks on a full pipe
+add_executable(test_splice test_splice.c)
+add_test(NAME test_splice COMMAND test_splice)
+set_tests_properties(test_splice PROPERTIES
+    ENVIRONMENT "LD_PRELOAD=${FEX_TEST_PRELOAD}"
+    TIMEOUT 60
+)
+
+# Regression test: statx() reports the generated size of .fex files
+add_executable(test_statx test_statx.c)
+add_test(NAME test_statx COMMAND test_statx ${CMAKE_SOURCE_DIR}/tests/fixtures/test.fex)
+set_tests_properties(test_statx PROPERTIES
+    ENVIRONMENT "LD_PRELOAD=${FEX_TEST_PRELOAD}"
+)
