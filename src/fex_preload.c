@@ -118,6 +118,10 @@ static orig_stat_t     orig_stat     = NULL;
 static orig_fstat_t    orig_fstat    = NULL;
 static orig_fstatat_t  orig_fstatat  = NULL;
 
+typedef ssize_t (*orig_copy_file_range_t)(int fd_in, off64_t *off_in, int fd_out, off64_t *off_out,
+                                          size_t len, unsigned int flags);
+static orig_copy_file_range_t orig_copy_file_range = NULL;
+
 /* Debug logging flag */
 static int debug_enabled = 0;
 
@@ -281,6 +285,8 @@ static void fex_init_impl(void)
     orig_stat     = (orig_stat_t)dlsym(RTLD_NEXT, "stat");
     orig_fstat    = (orig_fstat_t)dlsym(RTLD_NEXT, "fstat");
     orig_fstatat  = (orig_fstatat_t)dlsym(RTLD_NEXT, "fstatat");
+
+    orig_copy_file_range = (orig_copy_file_range_t)dlsym(RTLD_NEXT, "copy_file_range");
 
     fex_log("FEX library initialized\n");
 }
@@ -2000,6 +2006,132 @@ int fstatat(int dirfd, const char *pathname, struct stat *statbuf, int flags)
 
     fex_log("fstatat() returned %d\n", result);
     return result;
+}
+
+/* ========== LARGE-FILE (64-BIT) VARIANTS ==========
+ * Programs built with _FILE_OFFSET_BITS=64, and many runtimes (Python, Rust),
+ * call these instead of open(), stat() and so on. On 64-bit glibc they are
+ * separate symbols with the same behavior and struct layouts, so each simply
+ * goes through the corresponding hook. */
+#if __WORDSIZE == 64
+_Static_assert(sizeof(struct stat) == sizeof(struct stat64), "struct stat64 layout differs");
+_Static_assert(sizeof(off_t) == sizeof(off64_t), "off64_t differs from off_t");
+
+int open64(const char *pathname, int flags, ...)
+{
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list args;
+        va_start(args, flags);
+        mode = va_arg(args, mode_t);
+        va_end(args);
+    }
+    return open(pathname, flags, mode);
+}
+
+int openat64(int dirfd, const char *pathname, int flags, ...)
+{
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list args;
+        va_start(args, flags);
+        mode = va_arg(args, mode_t);
+        va_end(args);
+    }
+    return openat(dirfd, pathname, flags, mode);
+}
+
+FILE *fopen64(const char *pathname, const char *mode) { return fopen(pathname, mode); }
+
+off64_t lseek64(int fd, off64_t offset, int whence) { return lseek(fd, offset, whence); }
+
+int stat64(const char *pathname, struct stat64 *statbuf)
+{
+    return stat(pathname, (struct stat *)statbuf);
+}
+
+int fstat64(int fd, struct stat64 *statbuf) { return fstat(fd, (struct stat *)statbuf); }
+
+int fstatat64(int dirfd, const char *pathname, struct stat64 *statbuf, int flags)
+{
+    return fstatat(dirfd, pathname, (struct stat *)statbuf, flags);
+}
+#endif
+
+/* ========== copy_file_range ==========
+ * Tools such as GNU cat and cp copy with copy_file_range(), which the kernel
+ * does entirely, so the generated .fex content would never be seen. For a
+ * tracked .fex source, copy the generated content with write()/pwrite()
+ * instead, following the same offset rules as the real call: with off_in the
+ * source's file position is left unchanged and *off_in is advanced. */
+ssize_t copy_file_range(int fd_in, off64_t *off_in, int fd_out, off64_t *off_out, size_t len,
+                        unsigned int flags)
+{
+    fex_init();
+    fex_log("copy_file_range(%d, %p, %d, %p, %zu, %u)\n", fd_in, (void *)off_in, fd_out,
+            (void *)off_out, len, flags);
+
+    fex_file_entry_t *entry = find_fex_file_by_fd(fd_in);
+    if (!entry) {
+        if (!orig_copy_file_range) {
+            errno = ENOSYS;
+            return -1;
+        }
+        return orig_copy_file_range(fd_in, off_in, fd_out, off_out, len, flags);
+    }
+
+    if (flags != 0 || (off_in && *off_in < 0) || (off_out && *off_out < 0)) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    off_t saved_position = entry->simulated_position;
+    if (off_in) {
+        entry->simulated_position = *off_in;
+    }
+
+    unsigned char chunk[8192];
+    size_t        total     = 0;
+    int           saved_err = 0;
+    while (total < len) {
+        size_t n = read_bytes_from_buffer(entry, chunk, MIN(sizeof(chunk), len - total));
+        if (n == 0) {
+            break;
+        }
+        size_t written = 0;
+        while (written < n) {
+            ssize_t w = off_out ? pwrite(fd_out, chunk + written, n - written, *off_out)
+                                : write(fd_out, chunk + written, n - written);
+            if (w < 0) {
+                if (errno == EINTR)
+                    continue;
+                saved_err = errno;
+                break;
+            }
+            written += (size_t)w;
+            if (off_out)
+                *off_out += w;
+        }
+        total += written;
+        if (written < n) {
+            /* Un-read the part that was not written */
+            entry->simulated_position -= (off_t)(n - written);
+            break;
+        }
+    }
+
+    if (off_in) {
+        *off_in                   = entry->simulated_position;
+        entry->simulated_position = saved_position;
+    }
+
+    fex_log("copy_file_range() simulated copy of %zu bytes for .fex file %s\n", total,
+            entry->original_filename);
+    if (total == 0 && saved_err != 0) {
+        errno = saved_err;
+        return -1;
+    }
+    return (ssize_t)total;
 }
 /* ========== ADDITIONAL PUBLIC API (header compatibility) ========== */
 

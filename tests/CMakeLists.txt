@@ -66,3 +66,18 @@ add_test(NAME test_fortified_reads COMMAND test_fortified_reads ${CMAKE_SOURCE_D
 set_tests_properties(test_fortified_reads PROPERTIES
     ENVIRONMENT "LD_PRELOAD=${FEX_TEST_PRELOAD}"
 )
+
+# Regression test: open64/openat64/fopen64/lseek64/stat64/fstat64/fstatat64
+# must behave like the plain functions on .fex files
+add_executable(test_largefile_variants test_largefile_variants.c)
+add_test(NAME test_largefile_variants COMMAND test_largefile_variants ${CMAKE_SOURCE_DIR}/tests/fixtures/test.fex)
+set_tests_properties(test_largefile_variants PROPERTIES
+    ENVIRONMENT "LD_PRELOAD=${FEX_TEST_PRELOAD}"
+)
+
+# Regression test: copy_file_range() from a .fex file copies the generated code
+add_executable(test_copy_file_range test_copy_file_range.c)
+add_test(NAME test_copy_file_range COMMAND test_copy_file_range ${CMAKE_SOURCE_DIR}/tests/fixtures/test.fex)
+set_tests_properties(test_copy_file_range PROPERTIES
+    ENVIRONMENT "LD_PRELOAD=${FEX_TEST_PRELOAD}"
+)
