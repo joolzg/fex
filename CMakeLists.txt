@@ -13,9 +13,11 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
-# Compiler flags
-set(CMAKE_C_FLAGS_DEBUG "-g -O0 -Wall -Wextra -Wpedantic -fPIC")
-set(CMAKE_C_FLAGS_RELEASE "-O3 -DNDEBUG -fPIC")
+# Compiler flags. Leave CMAKE_C_FLAGS_<CONFIG> alone so flags passed on the
+# command line (e.g. -fsanitize=... in CI) take effect; CMake's defaults are
+# already "-g" for Debug and "-O3 -DNDEBUG" for Release, and -fPIC comes from
+# CMAKE_POSITION_INDEPENDENT_CODE below.
+add_compile_options($<$<CONFIG:Debug>:-Wall$<SEMICOLON>-Wextra$<SEMICOLON>-Wpedantic>)
 
 # Enable position independent code for shared library
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
