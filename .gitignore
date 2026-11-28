@@ -26,6 +26,7 @@ test_*
 temp_tests/
 *.fex
 /tmp/*.fex
+!tests/fixtures/*.fex
 
 # Libraries
 *.a
